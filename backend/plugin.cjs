@@ -1,7 +1,9 @@
 "use strict";
 /* API Quota Bars — Flexbar plugin com.jun.apiquota
-   Draws MiniMax 5h remaining % (live), Gemini prepaid+credits and
-   DeepSeek balance (pushed JSON values), Nous 7d tokens (elgo Hermes)
+   Draws MiniMax 5h remaining % + reset countdown (live, pulses red
+   under 20%), Gemini prepaid+credits and DeepSeek balance (pushed JSON
+   values, amber dot when >7 days stale), Nous 7d tokens (elgo+zero
+   total pushed by collector, elgo-local fallback)
    on a wide default display key. MiniMax weekly row removed 12 Dec 2026
    (effectively unlimited for Jun). Gemini has no pollable balance API;
    its figures are manually verified values pushed in data.json.
@@ -37,7 +39,11 @@ try {
 /* ---------- data ---------- */
 const state = {
   mm5h: null,      // remaining %
-  nous7d: null,    // tokens (input+output, elgo Hermes, 7d)
+  mmResetAt: null, // epoch ms when the 5h window resets
+  nous7d: null,    // tokens shown (pushed elgo+zero total, else elgo local)
+  nousLocal: null, // tokens (input+output, elgo Hermes, 7d)
+  nousPushed: null, // elgo+zero total pushed by collector in data.json
+  nousPushedAt: null,
   deepseekUsd: null,
   deepseekAt: null,
   geminiPrepaidAud: null,  // manually verified, pushed in data.json
@@ -67,6 +73,15 @@ async function fetchMiniMax() {
   const gen = (j.model_remains || []).find((r) => r.model_name === "general") || (j.model_remains || [])[0];
   if (!gen) throw new Error("minimax: no model_remains");
   state.mm5h = gen.current_interval_remaining_percent;
+  // Reset countdown: prefer absolute end_time (epoch ms), fall back to
+  // remains_time (ms remaining) relative to now.
+  if (typeof gen.end_time === "number" && gen.end_time > Date.now()) {
+    state.mmResetAt = gen.end_time;
+  } else if (typeof gen.remains_time === "number" && gen.remains_time > 0) {
+    state.mmResetAt = Date.now() + gen.remains_time;
+  } else {
+    state.mmResetAt = null;
+  }
 }
 
 function fetchNous() {
@@ -77,7 +92,7 @@ function fetchNous() {
     execFile("/usr/bin/sqlite3", ["-readonly", db, sql], { timeout: 8000 }, (err, stdout) => {
       if (err) { warn("nous query failed", err.message); return resolve(); }
       const n = parseInt(String(stdout).trim(), 10);
-      if (!Number.isNaN(n)) state.nous7d = n;
+      if (!Number.isNaN(n)) state.nousLocal = n;
       resolve();
     });
   });
@@ -93,17 +108,28 @@ function readPushed() {
     if (typeof j.gemini_prepaid_aud === "number") state.geminiPrepaidAud = j.gemini_prepaid_aud;
     if (typeof j.gemini_credits_aud === "number") state.geminiCreditsAud = j.gemini_credits_aud;
     if (j.gemini_as_of) state.geminiAt = j.gemini_as_of;
+    if (typeof j.nous_7d_total === "number") {
+      state.nousPushed = j.nous_7d_total;
+      state.nousPushedAt = j.nous_updated_at || j.updated_at || null;
+    }
   } catch { /* optional */ }
 }
 
 async function refreshData() {
   readPushed();
   const results = await Promise.allSettled([fetchMiniMax(), fetchNous()]);
+  // Prefer the pushed elgo+zero Nous total while it is fresh (<48h,
+  // collector runs daily); otherwise fall back to the elgo-local query.
+  const pushedAge = state.nousPushedAt ? Date.now() - Date.parse(state.nousPushedAt) : Infinity;
+  state.nous7d = (state.nousPushed != null && pushedAge < 48 * 3600e3)
+    ? state.nousPushed : state.nousLocal;
   const failed = results.filter((r) => r.status === "rejected");
   state.error = failed.length ? String(failed[0].reason && failed[0].reason.message || failed[0].reason) : null;
   if (state.error) warn("refresh partial failure:", state.error);
   state.updatedAt = new Date();
-  log("data mm5h=" + state.mm5h + " nous7d=" + state.nous7d +
+  log("data mm5h=" + state.mm5h + " mmResetAt=" + state.mmResetAt +
+      " nous7d=" + state.nous7d + " (pushed=" + state.nousPushed +
+      " local=" + state.nousLocal + ")" +
       " deepseek=" + state.deepseekUsd +
       " gemini=A$" + state.geminiPrepaidAud + "+A$" + state.geminiCreditsAud +
       "cr asof " + state.geminiAt);
@@ -134,6 +160,20 @@ function fmtTokens(n) {
   return String(n);
 }
 
+function fmtCountdown(resetAt) {
+  if (!resetAt) return "";
+  const ms = resetAt - Date.now();
+  if (ms <= 0) return "";
+  const mins = Math.round(ms / 60000);
+  return Math.floor(mins / 60) + ":" + String(mins % 60).padStart(2, "0");
+}
+function isStale(dateStr) {
+  if (!dateStr) return false;
+  const t = Date.parse(dateStr);
+  return !Number.isNaN(t) && Date.now() - t > 7 * 86400e3;
+}
+
+let pulsePhase = 0; // advances on each redraw while MM quota is low
 function render(width) {
   const W = Math.max(240, Math.round(width || 720));
   const H = 60;
@@ -145,19 +185,22 @@ function render(width) {
 
   const geminiTotal = (state.geminiPrepaidAud || 0) + (state.geminiCreditsAud || 0);
   const rows = [
-    { label: "MM 5h", pct: state.mm5h, text: state.mm5h == null ? "--" : Math.round(state.mm5h) + "% left" },
+    { label: "MM 5h", pct: state.mm5h, pulse: state.mm5h != null && state.mm5h < 20,
+      text: state.mm5h == null ? "--"
+        : Math.round(state.mm5h) + "%" + (fmtCountdown(state.mmResetAt) ? " \u00b7 " + fmtCountdown(state.mmResetAt) : " left") },
     // Gemini: no pollable balance API. Prepaid + eligible GCP credits,
     // manually verified figures pushed in data.json; bar scaled to A$40.
     { label: "Gemini",
       pct: state.geminiPrepaidAud == null && state.geminiCreditsAud == null ? null : clamp(geminiTotal / 40 * 100),
       text: state.geminiPrepaidAud == null ? "--"
         : "A$" + state.geminiPrepaidAud.toFixed(2) + "+" + (state.geminiCreditsAud || 0).toFixed(2) + "cr",
-      neutral: true },
+      neutral: true, stale: isStale(state.geminiAt) },
     // Nous free tier has no published hard cap in our data; scale bar to 50M tok/7d for shape only.
     { label: "Nous 7d", pct: state.nous7d == null ? null : clamp(state.nous7d / 50e6 * 100),
       text: fmtTokens(state.nous7d) + " tok", neutral: true },
     { label: "DeepSeek", pct: state.deepseekUsd == null ? null : clamp(state.deepseekUsd / 20 * 100),
-      text: state.deepseekUsd == null ? "--" : "$" + state.deepseekUsd.toFixed(2), neutral: true },
+      text: state.deepseekUsd == null ? "--" : "$" + state.deepseekUsd.toFixed(2),
+      neutral: true, stale: isStale(state.deepseekAt) },
   ];
 
   const labelW = 72, valueW = 118;
@@ -171,6 +214,12 @@ function render(width) {
     ctx.textAlign = "left";
     ctx.fillStyle = "#8b95a5";
     ctx.fillText(row.label, 14, cy);
+    if (row.stale) { // amber dot: snapshot figure is >7 days old
+      ctx.beginPath();
+      ctx.arc(barX - 7, cy, 3, 0, Math.PI * 2);
+      ctx.fillStyle = "#fbbf24";
+      ctx.fill();
+    }
     rr(ctx, barX, cy - 3.5, barW, 7, 3.5);
     ctx.fillStyle = "rgba(255,255,255,0.08)";
     ctx.fill();
@@ -178,6 +227,7 @@ function render(width) {
       const fillW = Math.max(7, barW * clamp(row.pct) / 100);
       const color = row.neutral ? "#38bdf8" : quotaColor(row.pct);
       ctx.save();
+      if (row.pulse) ctx.globalAlpha = 0.4 + 0.6 * Math.abs(Math.sin(pulsePhase));
       ctx.shadowColor = color;
       ctx.shadowBlur = 5;
       rr(ctx, barX, cy - 3.5, fillW, 7, 3.5);
@@ -252,6 +302,7 @@ const active = new Map(); // serial -> {key, timer}
 const lastKeyFile = path.join(__dirname, "last-key.json");
 
 async function drawKey(serial, key) {
+  pulsePhase += Math.PI / 2;
   const width = key.width || (key.style && key.style.width) || 720;
   const base64 = render(width);
   await call("draw", { serialNumber: serial, type: "base64", key, base64 });
@@ -270,11 +321,18 @@ function startKey(serial, key) {
     }
   };
   tick();
-  active.set(serial, { key, timer: setInterval(tick, REFRESH_MS) });
+  // 1s redraw-only pulse while MiniMax quota is low (<20%); the 60s
+  // tick above remains the only data refresh.
+  const pulse = setInterval(async () => {
+    if (state.mm5h == null || state.mm5h >= 20) return;
+    try { await drawKey(serial, key); }
+    catch (e) { if (/not alive/i.test(e.message)) stopKey(serial); }
+  }, 1000);
+  active.set(serial, { key, timer: setInterval(tick, REFRESH_MS), pulse });
 }
 function stopKey(serial) {
   const a = active.get(serial);
-  if (a) { clearInterval(a.timer); active.delete(serial); log("stopped for", serial); }
+  if (a) { clearInterval(a.timer); clearInterval(a.pulse); active.delete(serial); log("stopped for", serial); }
 }
 
 handlers["plugin.alive"] = (payload) => {

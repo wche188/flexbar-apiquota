@@ -46,7 +46,7 @@
       "platform": "mac"
     }
   ],
-  "repo": "",
+  "repo": "https://github.com/wche188/flexbar-apiquota",
   "sdk": {
     "version": "1.0.7"
   },
@@ -54,5 +54,5 @@
     "minimumVersion": "2.0.0"
   },
   "uuid": "com.jun.apiquota",
-  "version": "v1.1.0"
+  "version": "v1.2.0"
 }
