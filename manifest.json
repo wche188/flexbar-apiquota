@@ -1,0 +1,58 @@
+{
+  "author": "jun",
+  "configPage": "",
+  "description": "MiniMax 5h quota, Gemini prepaid/credits, Nous tokens and DeepSeek balance bars drawn on the Flexbar",
+  "device": [
+    {
+      "name": "flexbar",
+      "version": "1.0.0"
+    }
+  ],
+  "entry": "backend/plugin.cjs",
+  "keyLibrary": {
+    "children": [
+      {
+        "cid": "com.jun.apiquota.bars",
+        "config": {
+          "clickable": false,
+          "keyType": "default",
+          "platform": [
+            "mac"
+          ]
+        },
+        "data": {},
+        "style": {
+          "icon": "mdi mdi-chart-bar",
+          "width": 720
+        },
+        "tip": "MiniMax 5h quota, Gemini prepaid+credits, Nous 7d tokens, DeepSeek balance - place on home page or fixed bar, shows without selecting",
+        "title": "API Quota Bars"
+      }
+    ],
+    "style": {
+      "icon": "mdi mdi-chart-bar"
+    },
+    "title": "API Quota Bars"
+  },
+  "local": {
+    "en": {
+      "PluginName": "API Quota Bars"
+    }
+  },
+  "name": "API Quota Bars",
+  "os": [
+    {
+      "minimumVersion": "10.15",
+      "platform": "mac"
+    }
+  ],
+  "repo": "",
+  "sdk": {
+    "version": "1.0.7"
+  },
+  "software": {
+    "minimumVersion": "2.0.0"
+  },
+  "uuid": "com.jun.apiquota",
+  "version": "v1.1.0"
+}
